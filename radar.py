@@ -22,6 +22,7 @@ from urllib.parse import urlencode, unquote, urljoin, urlsplit, urlunsplit
 from urllib.request import HTTPRedirectHandler, Request, build_opener
 from urllib.robotparser import RobotFileParser
 from uuid import uuid4
+from xml.etree import ElementTree
 from zoneinfo import ZoneInfo
 
 ROOT = Path(__file__).resolve().parent
@@ -87,6 +88,11 @@ def city_of(value):
         part = re.sub(r"^(?:de\s+)?(?:\d{5}\s+)?", "", part.strip())
         if part in ALIASES:
             return ALIASES[part]
+        words = part.split()
+        for cutoff in range(min(8, len(words)-2), 0, -1):
+            prefix, street = " ".join(words[:cutoff]), " ".join(words[cutoff:])
+            if prefix in ALIASES and re.search(r"(?:str\.?|strasse|street|weg|platz|allee|ring)\s+\d+[a-z]?\b", street):
+                return ALIASES[prefix]
     return None
 
 
@@ -368,6 +374,22 @@ def employer_posting(page, html):
     }
 
 
+def workday_job_links(page, policies):
+    site = urlsplit(page)
+    if not site.hostname.endswith(".myworkdayjobs.com") or DETAIL.search(page):
+        return []
+    portal = site.path.strip("/").rsplit("/", 1)[-1]
+    if not re.fullmatch(r"[A-Za-z0-9_-]+", portal):
+        return []
+    sitemap = urljoin(page, f"/{portal}/siteMap.xml")
+    if not check_robots(sitemap, policies):
+        return []
+    _, xml = download(sitemap)
+    return [(entry.text, "") for entry in ElementTree.fromstring(xml).iter()
+            if entry.tag.rsplit("}", 1)[-1] == "loc" and entry.text and DETAIL.search(entry.text)
+            and clean_url(entry.text) and host(entry.text) == site.hostname]
+
+
 def check_robots(url, policies):
     site = urlsplit(url).netloc
     if site not in policies:
@@ -444,7 +466,12 @@ def crawl(employer, city, root, previous=()):
         if records and DETAIL.search(page):
             continue
         links = []
-        for href, label in doc.links:
+        try:
+            careers_links = doc.links + workday_job_links(page, policies)
+        except (OSError, ValueError, LookupError, ElementTree.ParseError):
+            careers_links = doc.links
+            failures += 1
+        for href, label in careers_links:
             target = clean_url(href, page)
             if not target or target in seen or SKIP.search(target) or not allowed_link(target, page):
                 continue
