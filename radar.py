@@ -519,6 +519,16 @@ SOURCES = sorted(
     (tuple(row[:3]) for row in EMPLOYERS if row[1] in CITIES),
     key=lambda row: distance(CENTER, CITIES[row[1]]) - (35 if priority_employer(*row[:2]) else 0),
 )
+def employer_directory():
+    by_city = {}
+    for name, city, url in SOURCES:
+        by_city.setdefault(city, []).append({"name": name, "url": url})
+    return [
+        {"city": city, "employers": sorted(employers, key=lambda item: flat(item["name"]))}
+        for city, employers in sorted(by_city.items(), key=lambda item: flat(item[0]))
+    ]
+
+
 LOCK = Lock()
 RUNS = {}
 ACTIVE = None
@@ -629,6 +639,8 @@ class Handler(BaseHTTPRequestHandler):
                 run = RUNS.get(path.rsplit("/", 1)[-1])
                 response = public_run(run) if run else {"error": "找不到这一轮搜索"}
             self.send(response, status=200 if run else 404)
+        elif path == "/api/employers":
+            self.send({"cities": employer_directory(), "total": len(SOURCES)})
         elif path == "/api/inventory":
             inventory = read_inventory()
             sources = list(inventory.get("sources", {}).values())

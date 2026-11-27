@@ -134,3 +134,34 @@ request("/api/status").then(async ({ active, total, cities, inventory }) => {
     status.textContent = "当前清单有 " + total + " 个招聘来源，地点表含 " + cities + " 个城市和市镇。点击开始搜索，每周日也会自动复查。";
   }
 }).catch(() => {});
+
+const directory = $("directory");
+directory.addEventListener("toggle", async () => {
+  if (!directory.open || directory.dataset.loaded) return;
+  const message = $("directory-status");
+  directory.dataset.loaded = "loading";
+  message.textContent = "正在读取已保存的目录。";
+  try {
+    const { cities, total } = await request("/api/employers");
+    $("directory-cities").replaceChildren(...cities.map(({ city, employers }) => {
+      const group = element("details", "");
+      const list = element("ul", "");
+      for (const { name, url } of employers) {
+        const row = element("li", "");
+        const link = element("a", name);
+        link.href = url;
+        link.target = "_blank";
+        link.rel = "noopener noreferrer";
+        row.append(link);
+        list.append(row);
+      }
+      group.append(element("summary", city + " · " + employers.length + " 个入口"), list);
+      return group;
+    }));
+    message.textContent = cities.length + " 个城市和市镇 · " + total + " 个招聘入口";
+    directory.dataset.loaded = "ready";
+  } catch (error) {
+    message.textContent = "读取目录失败。合上后重新展开可重试。";
+    delete directory.dataset.loaded;
+  }
+});
