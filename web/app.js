@@ -4,6 +4,21 @@ const status = $("status");
 const progress = $("progress");
 const jobs = $("jobs");
 const coverage = $("coverage");
+const crawlStages = { robots: "抓取规则", entry: "招聘入口", page: "详情或列表", feed: "职位数据源", crawl: "本轮抓取" };
+const crawlIssues = {
+  gateway_connection: "网络网关未连上网站", dns: "域名解析失败", timeout: "请求超时",
+  disallowed: "站点规则限制", invalid_response: "响应格式不受支持", connection: "连接失败",
+  page_limit: "达到抓取范围上限", no_job_data: "页面可访问，未识别职位数据", internal_error: "解析异常",
+};
+
+function describeIssues(issues = {}) {
+  return Object.entries(issues).map(([code, count]) => {
+    const [stage, reason] = code.split(":");
+    return crawlStages[stage] + "：" + (crawlIssues[reason] || reason.replace("http_", "HTTP "))
+      + (count > 1 ? " × " + count : "");
+  }).join("，");
+}
+
 const sourceStatus = { ok: "已解析", partial: "部分完成", failed: "无法读取或识别" };
 let origin = [49.4521, 11.0767];
 let current;
@@ -70,7 +85,7 @@ async function monitor(id) {
         + sources.length + " / " + total + " 个来源已检查，" + incomplete + " 个未完整读取。";
       coverage.hidden = !sources.length;
       $("sources").replaceChildren(...sources.map((source) =>
-        element("li", [source.company, source.city, sourceStatus[source.status], source.pages + " 页"].join(" · "))
+        element("li", [source.company, source.city, sourceStatus[source.status], source.pages + " 页", describeIssues(source.issues)].filter(Boolean).join(" · "))
       ));
       render();
       if (done) break;

@@ -1,7 +1,7 @@
 """Fresh crawls of employer career pages and a persistent Sunday inventory."""
 
 import argparse
-from collections import deque
+from collections import Counter, deque
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import date, datetime, timezone
 from html import unescape
@@ -17,7 +17,7 @@ import socket
 from threading import Lock, Thread
 from time import sleep
 import unicodedata
-from urllib.error import HTTPError
+from urllib.error import HTTPError, URLError
 from urllib.parse import urlencode, unquote, urljoin, urlsplit, urlunsplit
 from urllib.request import HTTPRedirectHandler, Request, build_opener
 from urllib.robotparser import RobotFileParser
@@ -45,7 +45,7 @@ STUDENT = re.compile(r"werk\s*student|working\s*student|werkstudier|praktik|prax
 OTHER_STUDENT = re.compile(r"abschlussarbeit|bachelorarbeit|masterarbeit|\bthesis\b|ausbildung|apprentice|duales studium|dual study|student job|student assistant|\bstudent\b|volontariat|ferienjob", re.I)
 OFF_TOPIC_TITLE = re.compile(
     r"arbeitsrecht|sozialrecht|rechtsreferendar|arbeitssicherheit|arbeitsmedizin|gefahrstoff|corporate controller|"
-    r"corporate events|einkäufer|procurement partner|thermomanagement|leistungselektronik|konstruktion elektrischer maschinen|schaltungsmodul",
+    r"eventmanagement|corporate events|einkäufer|procurement partner|thermomanagement|leistungselektronik|konstruktion elektrischer maschinen|schaltungsmodul",
     re.I,
 )
 SCHOOL_INTERNSHIP = re.compile(r"sch[üu]lerpraktik|schulpraktik|school internship|high school intern", re.I)
@@ -54,7 +54,7 @@ NON_REGULAR = re.compile(r"freelance|selbstständig|\bcontractor\b|volunteer|ehr
 EXPERIENCE = re.compile(r"(?:mindestens|minimum|at least|mehr als|over)?\s*([5-9]|[1-9]\d)\s*\+?\s*(?:jahre|years)(?:\s+(?:of\s+)?(?:experience|berufserfahrung))", re.I)
 CAREER = re.compile(r"karriere|career|stellenangebote|stellenmarkt|jobboard|jobsearch|job-search|open.positions|vacancies|recruiting|bewerbung|alle jobs|job openings|offene stellen|successfactors|myworkdayjobs|smartrecruiters|personio|greenhouse", re.I)
 DETAIL = re.compile(r"/(?:job|position|vacancy|jobdetail|stellenangebot|stellenanzeige|job-details|jobdetailseite|vacatures|jobs?)/(?:[^/?#]+[-/][^?#]+|\d+)(?:[/?#]|$)|[?&](?:jobid|job-id|job_id|jobId|jobRequisitionId|positionId|reqId|vacancyId)=", re.I)
-ATS = ("myworkdayjobs.com", "personio.de", "personio.com", "smartrecruiters.com", "successfactors.eu", "successfactors.com", "greenhouse.io", "lever.co", "rexx-recruitment.com", "onlyfy.jobs", "softgarden.io")
+ATS = ("myworkdayjobs.com", "personio.de", "personio.com", "smartrecruiters.com", "successfactors.eu", "successfactors.com", "greenhouse.io", "lever.co", "rexx-recruitment.com", "onlyfy.jobs", "softgarden.io", "teamtailor.com", "dvinci-hr.com", "recruitee.com", "b-ite.com", "bewerbermanagement.net")
 SKIP = re.compile(r"\.(?:pdf|jpg|jpeg|png|svg|css|js|zip|mp4|woff2?)(?:$|\?)|/(?:login|privacy|datenschutz|impressum|share|signin)(?:/|$)", re.I)
 
 
@@ -119,6 +119,15 @@ def same_site(a, b):
 def allowed_link(url, origin):
     return same_site(host(url).removeprefix("www."), host(origin).removeprefix("www.")) or any(
         same_site(host(url), provider) for provider in ATS
+    )
+
+
+def detail_page_url(url):
+    path = urlsplit(url).path
+    return bool(
+        DETAIL.search(unquote(url))
+        or re.search(r"-[a-z]{2}-j\d+\.html$", path, re.I)
+        or (host(url) == "jobs.smartrecruiters.com" and re.search(r"^/[^/]+/\d+-[^/]+", path))
     )
 
 
@@ -374,6 +383,40 @@ def employer_posting(page, html):
     }
 
 
+def html_job_posting(page, doc, html):
+    if not detail_page_url(page):
+        return None
+    if not any(re.search(r"jetzt bewerben|online bewerben|apply now|bewerbung einreichen|^bewerben$", label.strip(), re.I)
+               for _, label in doc.links):
+        return None
+    title = re.search(r"<h1\b[^>]*>(.*?)</h1>", html, re.I | re.S)
+    if not title:
+        return None
+    fields = [text.strip() for text in doc.visible if text.strip()]
+    locations = []
+    employment = []
+    for index, field in enumerate(fields):
+        location = re.fullmatch(r"(?:arbeitsort|einsatzort|standort(?:\(e\))?|job location|location)(?:\s*:\s*|\s+|$)(.*)", field, re.I)
+        if location:
+            value = location[1] or (fields[index + 1] if index + 1 < len(fields) else "")
+            if value:
+                locations.append(value)
+        contract = re.fullmatch(r"(?:beschäftigungsart|anstellungsart|arbeitszeit|employment type|contract type)(?:\s*:\s*|\s+|$)(.*)", field, re.I)
+        if contract:
+            employment.append(contract[1] or (fields[index + 1] if index + 1 < len(fields) else ""))
+    if not locations:
+        return None
+    content = re.search(r"<(?:main|article)\b[^>]*>(.*?)</(?:main|article)>", html, re.I | re.S)
+    if not content:
+        description = ""
+    else:
+        description = " ".join(CareerPage(content[1]).visible)
+    return {
+        "title": plain(title[1]), "description": description, "employmentType": " ".join(employment),
+        "jobLocation": [{"address": {"addressLocality": value}} for value in locations],
+    }
+
+
 def workday_job_links(page, policies):
     site = urlsplit(page)
     if not site.hostname.endswith(".myworkdayjobs.com") or DETAIL.search(page):
@@ -413,6 +456,25 @@ def priority_employer(employer, city):
     return city in MAJOR or employer in PRIORITY_EMPLOYERS
 
 
+def fetch_issue(error):
+    if isinstance(error, HTTPError):
+        if error.code in (502, 503, 504) and error.headers and error.headers.get("Server", "").lower() == "envoy":
+            try:
+                if b"upstream connect error" in error.read(512):
+                    return "gateway_connection"
+            except OSError:
+                pass
+        return f"http_{error.code}"
+    reason = error.reason if isinstance(error, URLError) else error
+    if isinstance(reason, socket.gaierror):
+        return "dns"
+    if isinstance(reason, TimeoutError):
+        return "timeout"
+    if isinstance(reason, ValueError):
+        return "invalid_response"
+    return "connection"
+
+
 def crawl(employer, city, root, previous=(), report_jobs=None):
     budget = 32 if distance(CENTER, CITIES[city]) <= 50 else 25 if priority_employer(employer, city) else 12
     listing = root
@@ -425,6 +487,7 @@ def crawl(employer, city, root, previous=(), report_jobs=None):
     policies = {}
     jobs = {}
     failures = 0
+    issues = Counter()
     recognized = 0
     empty = False
     depth_limited = False
@@ -434,10 +497,13 @@ def crawl(employer, city, root, previous=(), report_jobs=None):
         if url in seen:
             continue
         seen.add(url)
+        stage = "robots"
         try:
             if not check_robots(url, policies):
                 failures += 1
+                issues["robots:disallowed"] += 1
                 continue
+            stage = "entry" if url == listing else "page"
             if depth:
                 sleep(0.15)
             page, html = download(url)
@@ -447,13 +513,15 @@ def crawl(employer, city, root, previous=(), report_jobs=None):
             if error.code in (404, 410) and error.url == url and url != listing:
                 removed.add(url)
             failures += 1
+            issues[f"{stage}:{fetch_issue(error)}"] += 1
             continue
-        except (OSError, ValueError, LookupError, RecursionError):
+        except (OSError, ValueError, LookupError, RecursionError) as error:
             failures += 1
+            issues[f"{stage}:{fetch_issue(error)}"] += 1
             continue
         records = list(postings(doc.documents))
         if not records:
-            adapted = employer_posting(page, html)
+            adapted = employer_posting(page, html) or html_job_posting(page, doc, html)
             if adapted:
                 records.append(adapted)
         recognized += len(records)
@@ -467,34 +535,40 @@ def crawl(employer, city, root, previous=(), report_jobs=None):
         if url == listing:
             empty = bool(re.search(r"keine (?:offenen stellen|passenden stellen|stellenangebote)|no (?:current openings|open positions|jobs found)",
                                    " ".join(doc.visible), re.I))
-        if records and DETAIL.search(page):
+        if records and detail_page_url(page):
             continue
         links = []
         try:
             careers_links = doc.links + workday_job_links(page, policies)
-        except (OSError, ValueError, LookupError, ElementTree.ParseError):
+        except (OSError, ValueError, LookupError, ElementTree.ParseError) as error:
             careers_links = doc.links
             failures += 1
+            issues[f"feed:{fetch_issue(error)}"] += 1
         for href, label in careers_links:
             target = clean_url(href, page)
             if not target or target in seen or SKIP.search(target) or not allowed_link(target, page):
                 continue
-            smart_recruiters_job = host(target) == "jobs.smartrecruiters.com" and re.search(
-                r"^/[^/]+/\d+-[^/]+", urlsplit(target).path
-            )
-            if DETAIL.search(unquote(target)) or smart_recruiters_job:
+            if detail_page_url(target):
                 relevance = any(re.search(expression, unquote(target) + " " + label, re.I) for expression in DIRECTIONS.values())
                 links.append((0 if relevance else 1, target))
             elif re.search(r"(?i)(?:^|\b)(?:next|weiter|nächste)(?:\b|$)|[?&](?:page|startrow|jobOffset)=", label + " " + target):
                 links.append((2, target))
             elif listing == root and CAREER.search(unquote(target) + " " + label):
-                links.append((2, target))
+                listing_link = re.search(
+                    r"stellenangebot|offene stellen|open positions|job openings|job offers|vacancies|jobportal|alle jobs",
+                    unquote(urlsplit(target).path) + " " + label, re.I,
+                )
+                links.append((2 if listing_link else 3, target))
         for _, target in sorted(set(links)):
             if depth < 3:
                 queue.append((target, depth + 1))
             else:
                 depth_limited = True
     remaining = depth_limited or any(url not in seen for url, _ in queue)
+    if remaining:
+        issues["crawl:page_limit"] += 1
+    if not recognized and not empty and len(seen) > failures:
+        issues["crawl:no_job_data"] += 1
     status = "failed"
     if recognized or empty:
         status = "partial" if remaining or failures else "ok"
@@ -516,7 +590,7 @@ def crawl(employer, city, root, previous=(), report_jobs=None):
                 pass
     return dict(company=employer, city=city, url=root, status=status,
                 pages=len(seen), error=failures, structured=recognized, jobs=list(jobs.values()),
-                removed=sorted(removed))
+                removed=sorted(removed), issues=dict(issues))
 
 
 SOURCES = sorted(
@@ -588,7 +662,7 @@ def execute(run):
                 try:
                     result = task.result()
                 except Exception:
-                    result = dict(company=employer, city=city, url=url, status="failed", pages=0, error=1, jobs=[])
+                    result = dict(company=employer, city=city, url=url, status="failed", pages=0, error=1, jobs=[], issues={"crawl:internal_error": 1})
                 with LOCK:
                     run["sources"].append(result)
         run["finished"] = datetime.now(timezone.utc).isoformat()
