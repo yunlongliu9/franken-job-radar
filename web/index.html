@@ -35,11 +35,29 @@
     <div class="actions"><div><button class="locate" id="locate" type="button">使用我的位置</button><p id="location" class="note" aria-live="polite">按距纽伦堡市中心的直线距离排序</p></div><button class="start" id="start" type="button">开始搜索</button></div>
   </section>
   <section class="results" aria-labelledby="result-heading">
-    <div class="result-header"><h2 id="result-heading">搜索结果</h2><span id="count"></span></div>
+    <div class="result-header"><h2 id="result-heading">搜索结果</h2></div>
+    <div class="result-views" role="group" aria-label="切换结果视图">
+      <button type="button" id="show-jobs" aria-pressed="true" aria-controls="job-view">匹配岗位</button>
+      <button type="button" id="show-incomplete" aria-pressed="false" aria-controls="incomplete-view">未完整读取</button>
+    </div>
     <p id="status" class="note" role="status">点击开始搜索即可重新访问企业招聘网站。每周日也会自动复查。</p>
     <progress id="progress" hidden></progress>
-    <div id="jobs"></div>
-    <details id="coverage" hidden><summary>查看企业抓取情况</summary><ul id="sources"></ul></details>
+    <div id="job-view">
+      <p id="count"></p>
+      <div id="jobs"></div>
+    </div>
+    <div id="incomplete-view" hidden>
+      <div class="coverage-toolbar">
+        <p id="coverage-summary" class="note"></p>
+        <select id="coverage-filter" aria-label="按读取状态筛选">
+          <option value="all">全部状态</option>
+          <option value="partial">部分读取</option>
+          <option value="failed">未能读取</option>
+        </select>
+      </div>
+      <p id="coverage-empty" class="note"></p>
+      <div id="sources"></div>
+    </div>
   </section>
   <details id="directory" class="results">
     <summary>按城市查看企业招聘目录</summary>

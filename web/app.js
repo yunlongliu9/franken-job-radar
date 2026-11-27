@@ -3,7 +3,10 @@ const start = $("start");
 const status = $("status");
 const progress = $("progress");
 const jobs = $("jobs");
-const coverage = $("coverage");
+const showJobs = $("show-jobs");
+const showIncomplete = $("show-incomplete");
+const incompleteView = $("incomplete-view");
+const coverageFilter = $("coverage-filter");
 const crawlStages = { robots: "抓取规则", entry: "招聘入口", page: "详情或列表", feed: "职位数据源", crawl: "本轮抓取" };
 const crawlIssues = {
   gateway_connection: "网络网关未连上网站", dns: "域名解析失败", timeout: "请求超时",
@@ -19,7 +22,7 @@ function describeIssues(issues = {}) {
   }).join("，");
 }
 
-const sourceStatus = { ok: "已解析", partial: "部分完成", failed: "无法读取或识别" };
+const sourceStatus = { partial: "部分读取", failed: "未能读取" };
 let origin = [49.4521, 11.0767];
 let current;
 
@@ -63,6 +66,71 @@ function render() {
   if (current.done && sorted.length === 0) jobs.append(element("p", "这轮已读取的来源中没有符合当前筛选条件的岗位。", "note"));
 }
 
+function renderCoverage() {
+  const incomplete = (current?.sources || []).filter(({ status }) => status !== "ok");
+  showIncomplete.textContent = incomplete.length ? "未完整读取 · " + incomplete.length : "未完整读取";
+  if (incompleteView.hidden) return;
+  const partial = incomplete.filter(({ status }) => status === "partial").length;
+  const selection = coverageFilter.value;
+  const visible = incomplete.filter(({ status }) => selection === "all" || status === selection);
+  const groups = new Map();
+  for (const source of visible) {
+    if (!groups.has(source.city)) groups.set(source.city, []);
+    groups.get(source.city).push(source);
+  }
+
+  coverageFilter.disabled = !incomplete.length;
+  $("coverage-summary").textContent = incomplete.length
+    ? partial + " 个部分读取 · " + (incomplete.length - partial) + " 个未能读取。可直接打开官网查看。"
+    : "";
+  $("coverage-empty").textContent = visible.length ? "" : (
+    incomplete.length ? "当前筛选下没有来源。" :
+    current?.done ? "本次记录中没有未完整读取的来源。" :
+    start.disabled ? "正在抓取，目前没有未完整读取的来源。" :
+    "开始搜索后，这里会显示未完整读取的招聘来源。"
+  );
+  $("sources").replaceChildren(...Array.from(groups).sort(([a], [b]) => a.localeCompare(b, "de")).map(([city, entries]) => {
+    const group = element("section", "", "coverage-city");
+    const items = element("ul", "", "coverage-list");
+    entries.sort((a, b) => a.company.localeCompare(b.company, "de"));
+    for (const source of entries) {
+      const row = element("li", "", "coverage-card");
+      const text = element("div", "", "coverage-copy");
+      const heading = element("div", "", "coverage-heading");
+      heading.append(element("h4", source.company), element("span", sourceStatus[source.status] || "待复核", "coverage-state " + source.status));
+      const reason = describeIssues(source.issues) || "本次记录没有详细原因。";
+      text.append(heading, element("p", reason, "note"));
+      if (Number.isInteger(source.pages)) {
+        text.append(element("p", "尝试 " + source.pages + " 页", "note"));
+      }
+      row.append(text);
+      if (source.url) {
+        const link = element("a", "官网招聘入口", "coverage-link");
+        link.href = source.url;
+        link.target = "_blank";
+        link.rel = "noopener noreferrer";
+        link.setAttribute("aria-label", source.company + " · 官网招聘入口");
+        row.append(link);
+      }
+      items.append(row);
+    }
+    group.append(element("h3", city + " · " + entries.length + " 个来源"), items);
+    return group;
+  }));
+}
+
+function showResultView(incomplete) {
+  showJobs.setAttribute("aria-pressed", String(!incomplete));
+  showIncomplete.setAttribute("aria-pressed", String(incomplete));
+  $("job-view").hidden = incomplete;
+  incompleteView.hidden = !incomplete;
+  if (incomplete) renderCoverage();
+}
+
+showJobs.addEventListener("click", () => showResultView(false));
+showIncomplete.addEventListener("click", () => showResultView(true));
+coverageFilter.addEventListener("change", renderCoverage);
+
 async function request(path, options) {
   const response = await fetch(path, options);
   const data = await response.json();
@@ -76,6 +144,8 @@ async function monitor(id) {
   progress.hidden = false;
   try {
     while (true) {
+      const lastSourceCount = current?.sources.length;
+      const wasDone = current?.done;
       current = await request("/api/runs/" + encodeURIComponent(id));
       const { sources, total, done, error } = current;
       const incomplete = sources.filter((source) => source.status !== "ok").length;
@@ -83,10 +153,7 @@ async function monitor(id) {
       progress.value = sources.length;
       status.textContent = error || (done ? "本轮结束。 " : "正在重新访问企业官网。 ")
         + sources.length + " / " + total + " 个来源已检查，" + incomplete + " 个未完整读取。";
-      coverage.hidden = !sources.length;
-      $("sources").replaceChildren(...sources.map((source) =>
-        element("li", [source.company, source.city, sourceStatus[source.status], source.pages + " 页", describeIssues(source.issues)].filter(Boolean).join(" · "))
-      ));
+      if (lastSourceCount !== sources.length || wasDone !== done) renderCoverage();
       render();
       if (done) break;
       await new Promise((resolve) => setTimeout(resolve, 800));
@@ -110,7 +177,8 @@ start.addEventListener("click", async () => {
     current = null;
     jobs.replaceChildren();
     $("count").textContent = "";
-    coverage.hidden = true;
+    coverageFilter.value = "all";
+    renderCoverage();
     status.textContent = "正在启动新一轮搜索。";
     await monitor(id);
   } catch (error) {
@@ -144,6 +212,7 @@ request("/api/status").then(async ({ active, total, cities, inventory }) => {
     current = snapshot;
     status.textContent = "最近保存的盘点 · " + new Date(snapshot.finished).toLocaleString("zh-CN")
       + "。点击开始搜索会重新访问企业官网。";
+    renderCoverage();
     render();
   } else if (!current && !start.disabled) {
     status.textContent = "当前清单有 " + total + " 个招聘来源，地点表含 " + cities + " 个城市和市镇。点击开始搜索，每周日也会自动复查。";
