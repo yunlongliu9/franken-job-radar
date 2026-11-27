@@ -42,7 +42,12 @@ SOFTWARE_TITLE = re.compile(r"\b(?:developer|entwickler|entwicklerin)\b", re.I)
 OTHER_DEVELOPER = re.compile(r"business development|business developer|personalentwickl|organisationsentwickl|hardwareentwickl|mechanikentwickl", re.I)
 STUDENT = re.compile(r"werk\s*student|working\s*student|werkstudier|praktik|praxissemester|internship|\bintern\b|studentische hilfskraft|\bpractice\b", re.I)
 OTHER_STUDENT = re.compile(r"abschlussarbeit|bachelorarbeit|masterarbeit|\bthesis\b|ausbildung|apprentice|duales studium|dual study|student job|student assistant|\bstudent\b|volontariat|ferienjob", re.I)
-OFF_TOPIC_TITLE = re.compile(r"arbeitsrecht|sozialrecht|rechtsreferendar|arbeitssicherheit|arbeitsmedizin|gefahrstoff|corporate controller", re.I)
+OFF_TOPIC_TITLE = re.compile(
+    r"arbeitsrecht|sozialrecht|rechtsreferendar|arbeitssicherheit|arbeitsmedizin|gefahrstoff|corporate controller|"
+    r"corporate events|thermomanagement|leistungselektronik|konstruktion elektrischer maschinen|schaltungsmodul",
+    re.I,
+)
+SCHOOL_INTERNSHIP = re.compile(r"sch[üu]lerpraktik|schulpraktik|school internship|high school intern", re.I)
 SENIOR = re.compile(r"\b(?:senior|sr\.?|lead|principal|staff|director|leiter(?:in)?|leitung|head|chief|vp|vice president|experienced|berufserfahrene|niveau senior)\b", re.I)
 NON_REGULAR = re.compile(r"freelance|selbstständig|\bcontractor\b|volunteer|ehrenamt|\btemporary\b|external|consultant on demand", re.I)
 EXPERIENCE = re.compile(r"(?:mindestens|minimum|at least|mehr als|over)?\s*([5-9]|[1-9]\d)\s*\+?\s*(?:jahre|years)(?:\s+(?:of\s+)?(?:experience|berufserfahrung))", re.I)
@@ -210,7 +215,7 @@ def plain(value):
 
 
 def job_type(title, employment, description):
-    if SENIOR.search(title):
+    if SENIOR.search(title) or SCHOOL_INTERNSHIP.search(title):
         return None
     if STUDENT.search(title) or STUDENT.search(employment):
         return "student"
@@ -378,8 +383,16 @@ def check_robots(url, policies):
     return policies[site].can_fetch(AGENT, url)
 
 
+EMPLOYERS = rows("employers.tsv")
+PRIORITY_EMPLOYERS = {row[0] for row in EMPLOYERS if row[3:] == ["priority"]}
+
+
+def priority_employer(employer, city):
+    return city in MAJOR or employer in PRIORITY_EMPLOYERS
+
+
 def crawl(employer, city, root, previous=()):
-    budget = 32 if distance(CENTER, CITIES[city]) <= 50 else 25 if city in MAJOR else 12
+    budget = 32 if distance(CENTER, CITIES[city]) <= 50 else 25 if priority_employer(employer, city) else 12
     listing = root
     if host(root) in {"jobs.fraunhofer.de", "jobs.schaeffler.com", "jobs.zf.com", "jobs.koenig-bauer.com", "jobs.danfoss.com"}:
         listing = urljoin(root, "/search/?" + urlencode({"q": "", "locationsearch": city}))
@@ -428,6 +441,8 @@ def crawl(employer, city, root, previous=()):
         if url == listing:
             empty = bool(re.search(r"keine (?:offenen stellen|passenden stellen|stellenangebote)|no (?:current openings|open positions|jobs found)",
                                    " ".join(doc.visible), re.I))
+        if records and DETAIL.search(page):
+            continue
         links = []
         for href, label in doc.links:
             target = clean_url(href, page)
@@ -439,7 +454,9 @@ def crawl(employer, city, root, previous=()):
             if DETAIL.search(unquote(target)) or smart_recruiters_job:
                 relevance = any(re.search(expression, unquote(target) + " " + label, re.I) for expression in DIRECTIONS.values())
                 links.append((0 if relevance else 1, target))
-            elif CAREER.search(unquote(target) + " " + label) or re.search(r"next|weiter|nächste|pagination|[?&](?:page|startrow)=", label + " " + target, re.I):
+            elif re.search(r"(?i)(?:^|\b)(?:next|weiter|nächste)(?:\b|$)|[?&](?:page|startrow|jobOffset)=", label + " " + target):
+                links.append((2, target))
+            elif listing == root and CAREER.search(unquote(target) + " " + label):
                 links.append((2, target))
         for _, target in sorted(set(links)):
             if depth < 3:
@@ -447,7 +464,9 @@ def crawl(employer, city, root, previous=()):
             else:
                 depth_limited = True
     remaining = depth_limited or any(url not in seen for url, _ in queue)
-    status = "partial" if remaining or failures and (recognized or empty) else "failed" if failures or not (recognized or empty) else "ok"
+    status = "failed"
+    if recognized or empty:
+        status = "partial" if remaining or failures else "ok"
     if status != "ok":
         found = {url for url, _ in jobs}
         for url in {job["url"] for job in previous} - found - removed:
@@ -470,8 +489,8 @@ def crawl(employer, city, root, previous=()):
 
 
 SOURCES = sorted(
-    (tuple(row) for row in rows("employers.tsv") if row[1] in CITIES),
-    key=lambda row: distance(CENTER, CITIES[row[1]]) - (35 if row[1] in MAJOR else 0),
+    (tuple(row[:3]) for row in EMPLOYERS if row[1] in CITIES),
+    key=lambda row: distance(CENTER, CITIES[row[1]]) - (35 if priority_employer(*row[:2]) else 0),
 )
 LOCK = Lock()
 RUNS = {}
