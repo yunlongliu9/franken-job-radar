@@ -31,13 +31,15 @@ AGENT = "FrankenJobRadar/1.0"
 CENTER = (49.4521, 11.0767)
 MAJOR = {"Würzburg", "Coburg", "Bamberg", "Bayreuth", "Schweinfurt", "Hof", "Aschaffenburg"}
 DIRECTIONS = {
-    "cloud": r"cloud|kubernetes|plattform.engineer|platform engineer|devops|distributed systems?|verteilte systeme|sre",
-    "software": r"software|full.?stack|front.?end|back.?end|anwendungsentwickl|webentwickl|developer|programmier",
+    "cloud": r"cloud computing|cloud infrastructure|cloud engineer|cloud archite|cloud developer|cloud plattform|cloud platform|cloud.native|cloud operations|aws\b|azure\b|gcp\b|kubernetes|plattform.engineer|platform engineer|devops|distributed systems?|verteilte systeme|sre",
+    "software": r"software[- ]?(?:entwickl|entwickler|engineer|entwickel|development|developer|archite|design|testing)|full.?stack|front.?end|back.?end|anwendungsentwickl|webentwickl|(?:sap|java|python|c[+#]+|typescript|rust|golang|web|app|api|embedded|\.net) developer|programmier",
     "security": r"cyber.?security|information.?security|informationssicherheit|it.sicherheit|it.security|isms|it.governance|it.audit|grc|nis.?2|iso.?27001",
     "bpm": r"business process|prozess(management|optimierung|digitalisierung|automatisierung)|digitalisier|digital transformation|bpm[n]?\b|process mining|workflow automation|rpa\b",
     "agent": r"agentic|(?:ai|ki|llm)[- ]agents?|(?:ai|ki)[- ]agenten|multi[- ]agent|langgraph|crewai|autogen|agent development|agentenentwicklung|agent orchestration",
     "cloud-security": r"cloud.{0,25}(?:security|sicherheit|governance|compliance)|(?:security|governance).{0,25}cloud|devsecops|cnapp|cspm",
 }
+SOFTWARE_TITLE = re.compile(r"\b(?:developer|entwickler|entwicklerin)\b", re.I)
+OTHER_DEVELOPER = re.compile(r"business development|business developer|personalentwickl|organisationsentwickl|hardwareentwickl|mechanikentwickl", re.I)
 STUDENT = re.compile(r"werk\s*student|working\s*student|werkstudier|praktik|praxissemester|internship|\bintern\b|studentische hilfskraft|\bpractice\b", re.I)
 OTHER_STUDENT = re.compile(r"abschlussarbeit|bachelorarbeit|masterarbeit|\bthesis\b|ausbildung|apprentice|duales studium|dual study|student job|student assistant|\bstudent\b|volontariat|ferienjob", re.I)
 SENIOR = re.compile(r"\b(?:senior|sr\.?|lead|principal|staff|director|leiter(?:in)?|leitung|head|chief|vp|vice president|experienced|berufserfahrene|niveau senior)\b", re.I)
@@ -215,6 +217,16 @@ def job_type(title, employment, description):
     return None
 
 
+def published(value):
+    text = str(value or "")
+    for candidate, pattern in ((text[:10], "%Y-%m-%d"), (text, "%a %b %d %H:%M:%S UTC %Y")):
+        try:
+            return datetime.strptime(candidate, pattern).date().isoformat()
+        except ValueError:
+            pass
+    return ""
+
+
 def expiry(value):
     if not value:
         return False
@@ -233,12 +245,18 @@ def extract(raw, employer, page, base):
     kind = job_type(title, employment, description)
     if not kind:
         return []
-    directions = [key for key, expr in DIRECTIONS.items() if re.search(expr, title + " " + description, re.I)]
+    role_text = re.split(
+        r"\b(?:was wir bieten|was wir dir bieten|das bieten wir|deine benefits|unsere benefits|what we offer|your benefits|über uns|about us)\b",
+        description, maxsplit=1, flags=re.I,
+    )[0]
+    directions = [key for key, expr in DIRECTIONS.items() if re.search(expr, title + " " + role_text, re.I)]
+    if "software" not in directions and SOFTWARE_TITLE.search(title) and not OTHER_DEVELOPER.search(title):
+        directions.append("software")
     if "agent" in directions and not re.search(DIRECTIONS["agent"], title, re.I):
         application = r"entwickl|develop|build|implement|integrat|programmier|engineer|orchestrat"
         if not re.search(
             rf"(?:{application}).{{0,110}}(?:{DIRECTIONS['agent']})|(?:{DIRECTIONS['agent']}).{{0,110}}(?:{application})",
-            description, re.I | re.S,
+            role_text, re.I | re.S,
         ):
             directions.remove("agent")
     if not directions:
@@ -267,7 +285,7 @@ def extract(raw, employer, page, base):
         city = city_of(address.get("addressLocality") or address.get("streetAddress") or address.get("addressRegion"))
         if city:
             output.append(dict(title=title, company=company or employer, city=city, url=url, kind=kind,
-                               directions=directions, posted=str(raw.get("datePosted") or "")[:10],
+                               directions=directions, posted=published(raw.get("datePosted")),
                                lat=CITIES[city][0], lon=CITIES[city][1]))
     return output
 
@@ -354,7 +372,10 @@ def crawl(employer, city, root):
             target = clean_url(href, page)
             if not target or target in seen or SKIP.search(target) or not allowed_link(target, page):
                 continue
-            if DETAIL.search(unquote(target)):
+            smart_recruiters_job = host(target) == "jobs.smartrecruiters.com" and re.search(
+                r"^/[^/]+/\d+-[^/]+", urlsplit(target).path
+            )
+            if DETAIL.search(unquote(target)) or smart_recruiters_job:
                 relevance = any(re.search(expression, unquote(target) + " " + label, re.I) for expression in DIRECTIONS.values())
                 links.append((0 if relevance else 1, target))
             elif CAREER.search(unquote(target) + " " + label) or re.search(r"next|weiter|nächste|pagination|[?&](?:page|startrow)=", label + " " + target, re.I):
