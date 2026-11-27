@@ -413,7 +413,7 @@ def priority_employer(employer, city):
     return city in MAJOR or employer in PRIORITY_EMPLOYERS
 
 
-def crawl(employer, city, root, previous=()):
+def crawl(employer, city, root, previous=(), report_jobs=None):
     budget = 32 if distance(CENTER, CITIES[city]) <= 50 else 25 if priority_employer(employer, city) else 12
     listing = root
     if host(root) in {"jobs.fraunhofer.de", "jobs.schaeffler.com", "jobs.zf.com", "jobs.koenig-bauer.com", "jobs.danfoss.com"}:
@@ -457,9 +457,13 @@ def crawl(employer, city, root, previous=()):
             if adapted:
                 records.append(adapted)
         recognized += len(records)
+        page_jobs = {}
         for raw in records:
             for job in extract(raw, employer, page, root):
-                jobs[(job["url"], job["city"])] = job
+                page_jobs[(job["url"], job["city"])] = job
+        jobs.update(page_jobs)
+        if report_jobs and page_jobs:
+            report_jobs(page_jobs)
         if url == listing:
             empty = bool(re.search(r"keine (?:offenen stellen|passenden stellen|stellenangebote)|no (?:current openings|open positions|jobs found)",
                                    " ".join(doc.visible), re.I))
@@ -568,10 +572,17 @@ def save_inventory(run):
 
 def execute(run):
     global ACTIVE, COMPLETED
+    def report_jobs(jobs):
+        with LOCK:
+            run["live_jobs"].update(jobs)
+
     try:
         prior = read_inventory().get("sources", {}) if run["week"] else {}
-        with ThreadPoolExecutor(max_workers=8) as pool:
-            tasks = {pool.submit(crawl, *source, prior.get(source[2], {}).get("jobs", [])): source for source in SOURCES}
+        with ThreadPoolExecutor(max_workers=16) as pool:
+            tasks = {
+                pool.submit(crawl, *source, prior.get(source[2], {}).get("jobs", []), report_jobs): source
+                for source in SOURCES
+            }
             for task in as_completed(tasks):
                 employer, city, url = tasks[task]
                 try:
@@ -587,6 +598,7 @@ def execute(run):
     finally:
         with LOCK:
             run["done"] = True
+            run.pop("live_jobs", None)
             ACTIVE = None
             COMPLETED = run["id"]
             for old in list(RUNS)[:-12]:
@@ -598,7 +610,7 @@ def start(week=None):
     with LOCK:
         if ACTIVE:
             return None
-        run = dict(id=uuid4().hex, sources=[], total=len(SOURCES), done=False, week=week, finished=None)
+        run = dict(id=uuid4().hex, sources=[], live_jobs={}, total=len(SOURCES), done=False, week=week, finished=None)
         RUNS[run["id"]] = run
         ACTIVE = run["id"]
         thread = Thread(target=execute, args=(run,), daemon=True)
@@ -617,8 +629,16 @@ def schedule():
 
 
 def public_run(run):
-    return {**run, "sources": [{key: value for key, value in source.items() if key not in ("jobs", "removed")} for source in run["sources"]],
-            "jobs": [job for source in run["sources"] for job in source["jobs"]]}
+    result = {key: value for key, value in run.items() if key != "live_jobs"}
+    result["sources"] = [
+        {key: value for key, value in source.items() if key not in ("jobs", "removed")}
+        for source in run["sources"]
+    ]
+    if "live_jobs" in run:
+        result["jobs"] = list(run["live_jobs"].values())
+    else:
+        result["jobs"] = [job for source in run["sources"] for job in source["jobs"]]
+    return result
 
 
 class Handler(BaseHTTPRequestHandler):

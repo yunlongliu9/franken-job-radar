@@ -74,7 +74,7 @@ async function monitor(id) {
       ));
       render();
       if (done) break;
-      await new Promise((resolve) => setTimeout(resolve, 1600));
+      await new Promise((resolve) => setTimeout(resolve, 800));
     }
   } catch (error) {
     status.textContent = "读取进度失败。 " + error.message;
