@@ -45,7 +45,7 @@ STUDENT = re.compile(r"werk\s*student|working\s*student|werkstudier|praktik|prax
 OTHER_STUDENT = re.compile(r"abschlussarbeit|bachelorarbeit|masterarbeit|\bthesis\b|ausbildung|apprentice|duales studium|dual study|student job|student assistant|\bstudent\b|volontariat|ferienjob", re.I)
 OFF_TOPIC_TITLE = re.compile(
     r"arbeitsrecht|sozialrecht|rechtsreferendar|arbeitssicherheit|arbeitsmedizin|gefahrstoff|corporate controller|"
-    r"corporate events|thermomanagement|leistungselektronik|konstruktion elektrischer maschinen|schaltungsmodul",
+    r"corporate events|einkäufer|procurement partner|thermomanagement|leistungselektronik|konstruktion elektrischer maschinen|schaltungsmodul",
     re.I,
 )
 SCHOOL_INTERNSHIP = re.compile(r"sch[üu]lerpraktik|schulpraktik|school internship|high school intern", re.I)
