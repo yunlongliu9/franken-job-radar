@@ -42,6 +42,7 @@ SOFTWARE_TITLE = re.compile(r"\b(?:developer|entwickler|entwicklerin)\b", re.I)
 OTHER_DEVELOPER = re.compile(r"business development|business developer|personalentwickl|organisationsentwickl|hardwareentwickl|mechanikentwickl", re.I)
 STUDENT = re.compile(r"werk\s*student|working\s*student|werkstudier|praktik|praxissemester|internship|\bintern\b|studentische hilfskraft|\bpractice\b", re.I)
 OTHER_STUDENT = re.compile(r"abschlussarbeit|bachelorarbeit|masterarbeit|\bthesis\b|ausbildung|apprentice|duales studium|dual study|student job|student assistant|\bstudent\b|volontariat|ferienjob", re.I)
+OFF_TOPIC_TITLE = re.compile(r"arbeitsrecht|sozialrecht|rechtsreferendar|arbeitssicherheit|arbeitsmedizin|gefahrstoff|corporate controller", re.I)
 SENIOR = re.compile(r"\b(?:senior|sr\.?|lead|principal|staff|director|leiter(?:in)?|leitung|head|chief|vp|vice president|experienced|berufserfahrene|niveau senior)\b", re.I)
 NON_REGULAR = re.compile(r"freelance|selbstständig|\bcontractor\b|volunteer|ehrenamt|\btemporary\b|external|consultant on demand", re.I)
 EXPERIENCE = re.compile(r"(?:mindestens|minimum|at least|mehr als|over)?\s*([5-9]|[1-9]\d)\s*\+?\s*(?:jahre|years)(?:\s+(?:of\s+)?(?:experience|berufserfahrung))", re.I)
@@ -267,7 +268,8 @@ def extract(raw, employer, page, base):
             role_text, re.I | re.S,
         ):
             directions.remove("agent")
-    if not directions:
+    if not directions or (OFF_TOPIC_TITLE.search(title) and not any(
+            re.search(DIRECTIONS[key], title, re.I) for key in ("cloud", "software", "security", "agent", "cloud-security"))):
         return []
     org = raw.get("hiringOrganization")
     company = plain(org.get("name") if isinstance(org, dict) else org).strip()
@@ -328,6 +330,39 @@ def download(url):
         return resolved, payload.decode(response.headers.get_content_charset() or "utf-8", "replace")
 
 
+def employer_posting(page, html):
+    site = host(page)
+    path = urlsplit(page).path
+    if site == "jobs.siemens.com" and re.search(r"/JobDetail/\d+/?$", path, re.I):
+        title = re.search(r'<meta property="og:title" content="([^"]+)"', html, re.I)
+        locations = re.search(r'<ul[^>]+list--locations[^>]*>(.*?)</ul>', html, re.I | re.S)
+        if not title or not locations:
+            return None
+        cities = [plain(location).strip().split(" - ", 1)[0] for location in
+                  re.findall(r"<li\b[^>]*>(.*?)</li>", locations[1], re.I | re.S)]
+        fields = {plain(label).strip(): plain(value).strip() for label, value in re.findall(
+            r'field__label"[^>]*>(.*?)</div>\s*<div class="article__content__view__field__value"[^>]*>(.*?)</div>',
+            html, re.S)}
+        contract = " ".join(fields.get(field, "") for field in ("Beschäftigungsart", "Vertragsart", "Erfahrungsniveau"))
+        description = html.split('id="section1__content"', 1)[-1].split("</article>", 1)[0]
+    elif site == "career.hetzner.com" and re.search(r"/jobs/[^/]+-j\d+/?$", path, re.I):
+        detail = html.split('id="jobTplContainer"', 1)[-1].split("Jetzt bewerben", 1)[0]
+        title = re.search(r"<h1\b[^>]*>(.*?)</h1>", detail, re.I | re.S)
+        cities = [plain(city).strip() for city in re.findall(
+            r'fa-map-marker-alt[^>]*></i>(.*?)</li>', detail, re.I | re.S)]
+        employment = re.search(r'fa-clock[^>]*></i>(.*?)</li>', detail, re.I | re.S)
+        if not title or not cities:
+            return None
+        contract = plain(employment[1]).strip() if employment else ""
+        description = detail
+    else:
+        return None
+    return {
+        "title": plain(title[1]), "description": description, "employmentType": contract,
+        "jobLocation": [{"address": {"addressLocality": city}} for city in cities],
+    }
+
+
 def check_robots(url, policies):
     site = urlsplit(url).netloc
     if site not in policies:
@@ -348,6 +383,8 @@ def crawl(employer, city, root, previous=()):
     listing = root
     if host(root) in {"jobs.fraunhofer.de", "jobs.schaeffler.com", "jobs.zf.com", "jobs.koenig-bauer.com", "jobs.danfoss.com"}:
         listing = urljoin(root, "/search/?" + urlencode({"q": "", "locationsearch": city}))
+    if host(root) == "jobs.siemens.com":
+        listing = urljoin(root, "/de_DE/externaljobs/SearchJobs/?" + urlencode({"search": city}))
     queue = deque([(listing, 0)])
     seen = set()
     policies = {}
@@ -379,11 +416,15 @@ def crawl(employer, city, root, previous=()):
         except (OSError, ValueError, LookupError, RecursionError):
             failures += 1
             continue
-        for document in doc.documents:
-            for raw in postings(document):
-                recognized += 1
-                for job in extract(raw, employer, page, root):
-                    jobs[(job["url"], job["city"])] = job
+        records = list(postings(doc.documents))
+        if not records:
+            adapted = employer_posting(page, html)
+            if adapted:
+                records.append(adapted)
+        recognized += len(records)
+        for raw in records:
+            for job in extract(raw, employer, page, root):
+                jobs[(job["url"], job["city"])] = job
         if url == listing:
             empty = bool(re.search(r"keine (?:offenen stellen|passenden stellen|stellenangebote)|no (?:current openings|open positions|jobs found)",
                                    " ".join(doc.visible), re.I))
