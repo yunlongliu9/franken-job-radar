@@ -120,11 +120,15 @@ class CareerPage(HTMLParser):
         self.in_json = False
         self.script = []
         self.anchor = None
+        self.hidden_tag = None
+        self.visible = []
         self.microdata = []
         self.feed(content)
 
     def handle_starttag(self, tag, attrs):
         info = dict(attrs)
+        if tag in ("script", "style", "template"):
+            self.hidden_tag = tag
         if tag == "script" and info.get("type") == "application/ld+json":
             self.in_json = True
             self.script = []
@@ -156,6 +160,8 @@ class CareerPage(HTMLParser):
             parent[prop] = value
 
     def handle_data(self, data):
+        if not self.hidden_tag:
+            self.visible.append(data)
         if self.in_json:
             self.script.append(data)
         if self.anchor:
@@ -166,6 +172,8 @@ class CareerPage(HTMLParser):
                     frame["text"].append(data)
 
     def handle_endtag(self, tag):
+        if self.hidden_tag == tag:
+            self.hidden_tag = None
         for index in range(len(self.microdata) - 1, -1, -1):
             if self.microdata[index]["tag"] == tag:
                 for frame in self.microdata[index:]:
@@ -203,9 +211,9 @@ def plain(value):
 def job_type(title, employment, description):
     if SENIOR.search(title):
         return None
-    if STUDENT.search(title) or re.search(r"\b(?:INTERN|INTERNSHIP)\b", employment, re.I):
+    if STUDENT.search(title) or STUDENT.search(employment):
         return "student"
-    if STUDENT.search(employment) or OTHER_STUDENT.search(title) or OTHER_STUDENT.search(employment):
+    if OTHER_STUDENT.search(title) or OTHER_STUDENT.search(employment):
         return None
     if NON_REGULAR.search(title) or NON_REGULAR.search(employment) or EXPERIENCE.search(description):
         return None
@@ -320,7 +328,22 @@ def download(url):
         return resolved, payload.decode(response.headers.get_content_charset() or "utf-8", "replace")
 
 
-def crawl(employer, city, root):
+def check_robots(url, policies):
+    site = urlsplit(url).netloc
+    if site not in policies:
+        policy = RobotFileParser()
+        try:
+            _, rules = download(f"https://{site}/robots.txt")
+        except HTTPError as error:
+            if error.code not in (404, 410):
+                raise
+            rules = ""
+        policy.parse(rules.splitlines())
+        policies[site] = policy
+    return policies[site].can_fetch(AGENT, url)
+
+
+def crawl(employer, city, root, previous=()):
     budget = 32 if distance(CENTER, CITIES[city]) <= 50 else 25 if city in MAJOR else 12
     listing = root
     if host(root) in {"jobs.fraunhofer.de", "jobs.schaeffler.com", "jobs.zf.com", "jobs.koenig-bauer.com", "jobs.danfoss.com"}:
@@ -333,24 +356,14 @@ def crawl(employer, city, root):
     recognized = 0
     empty = False
     depth_limited = False
+    removed = set()
     while queue and len(seen) < budget:
         url, depth = queue.popleft()
         if url in seen:
             continue
         seen.add(url)
-        site = urlsplit(url).netloc
         try:
-            if site not in policies:
-                policy = RobotFileParser()
-                try:
-                    _, rules = download(f"https://{site}/robots.txt")
-                except HTTPError as error:
-                    if error.code not in (404, 410):
-                        raise
-                    rules = ""
-                policy.parse(rules.splitlines())
-                policies[site] = policy
-            if not policies[site].can_fetch(AGENT, url):
+            if not check_robots(url, policies):
                 failures += 1
                 continue
             if depth:
@@ -358,6 +371,11 @@ def crawl(employer, city, root):
             page, html = download(url)
             # Official career links may redirect to a dedicated recruiting domain.
             doc = CareerPage(html)
+        except HTTPError as error:
+            if error.code in (404, 410) and error.url == url and url != listing:
+                removed.add(url)
+            failures += 1
+            continue
         except (OSError, ValueError, LookupError, RecursionError):
             failures += 1
             continue
@@ -366,7 +384,9 @@ def crawl(employer, city, root):
                 recognized += 1
                 for job in extract(raw, employer, page, root):
                     jobs[(job["url"], job["city"])] = job
-        empty |= bool(re.search(r"keine (?:offenen stellen|passenden stellen|stellenangebote)|no (?:current openings|open positions|jobs found)", plain(html), re.I))
+        if url == listing:
+            empty = bool(re.search(r"keine (?:offenen stellen|passenden stellen|stellenangebote)|no (?:current openings|open positions|jobs found)",
+                                   " ".join(doc.visible), re.I))
         links = []
         for href, label in doc.links:
             target = clean_url(href, page)
@@ -387,8 +407,25 @@ def crawl(employer, city, root):
                 depth_limited = True
     remaining = depth_limited or any(url not in seen for url, _ in queue)
     status = "partial" if remaining or failures and (recognized or empty) else "failed" if failures or not (recognized or empty) else "ok"
+    if status != "ok":
+        found = {url for url, _ in jobs}
+        for url in {job["url"] for job in previous} - found - removed:
+            if not clean_url(url) or not allowed_link(url, root):
+                continue
+            try:
+                if check_robots(url, policies):
+                    sleep(0.15)
+                    detail_page, html = download(url)
+                    if detail_page == url and any(expiry(job.get("validThrough")) for job in postings(CareerPage(html).documents)):
+                        removed.add(url)
+            except HTTPError as error:
+                if error.code in (404, 410) and error.url == url:
+                    removed.add(url)
+            except (OSError, ValueError, LookupError, RecursionError):
+                pass
     return dict(company=employer, city=city, url=root, status=status,
-                pages=len(seen), error=failures, structured=recognized, jobs=list(jobs.values()))
+                pages=len(seen), error=failures, structured=recognized, jobs=list(jobs.values()),
+                removed=sorted(removed))
 
 
 SOURCES = sorted(
@@ -414,7 +451,10 @@ def save_inventory(run):
     for source in run["sources"]:
         url = source["url"]
         prior = sources.get(url, {}).get("jobs", [])
-        known = {} if source["status"] == "ok" else {(job["url"], job["city"]): job for job in prior}
+        removed = set(source.get("removed", []))
+        known = {} if source["status"] == "ok" else {
+            (job["url"], job["city"]): job for job in prior if job["url"] not in removed
+        }
         known.update({(job["url"], job["city"]): job for job in source["jobs"]})
         checked = {(job["url"], job["city"]) for job in source["jobs"]}
         sources[url] = {**source, "jobs": [
@@ -432,8 +472,9 @@ def save_inventory(run):
 def execute(run):
     global ACTIVE, COMPLETED
     try:
+        prior = read_inventory().get("sources", {}) if run["week"] else {}
         with ThreadPoolExecutor(max_workers=8) as pool:
-            tasks = {pool.submit(crawl, *source): source for source in SOURCES}
+            tasks = {pool.submit(crawl, *source, prior.get(source[2], {}).get("jobs", [])): source for source in SOURCES}
             for task in as_completed(tasks):
                 employer, city, url = tasks[task]
                 try:
@@ -479,7 +520,7 @@ def schedule():
 
 
 def public_run(run):
-    return {**run, "sources": [{key: value for key, value in source.items() if key != "jobs"} for source in run["sources"]],
+    return {**run, "sources": [{key: value for key, value in source.items() if key not in ("jobs", "removed")} for source in run["sources"]],
             "jobs": [job for source in run["sources"] for job in source["jobs"]]}
 
 
