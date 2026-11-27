@@ -35,7 +35,7 @@ DIRECTIONS = {
     "cloud": r"cloud computing|cloud infrastructure|cloud engineer|cloud archite|cloud developer|cloud plattform|cloud platform|cloud.native|cloud operations|aws\b|azure\b|gcp\b|kubernetes|plattform.engineer|platform engineer|devops|distributed systems?|verteilte systeme|sre",
     "software": r"software[- ]?(?:entwickl|entwickler|engineer|entwickel|development|developer|archite|design|testing)|full.?stack|front.?end|back.?end|anwendungsentwickl|webentwickl|(?:sap|java|python|c[+#]+|typescript|rust|golang|web|app|api|embedded|\.net) developer|programmier",
     "security": r"cyber.?security|information.?security|informationssicherheit|it.sicherheit|it.security|isms|it.governance|it.audit|grc|nis.?2|iso.?27001",
-    "bpm": r"business process|prozess(management|optimierung|digitalisierung|automatisierung)|digitalisier|digital transformation|bpm[n]?\b|process mining|workflow automation|rpa\b",
+    "bpm": r"low[- ]code|business process|prozess(management|optimierung|digitalisierung|automatisierung)|digitalisier|digital transformation|bpm[n]?\b|process mining|workflow automation|rpa\b",
     "agent": r"agentic|(?:ai|ki|llm)[- ]agents?|(?:ai|ki)[- ]agenten|multi[- ]agent|langgraph|crewai|autogen|agent development|agentenentwicklung|agent orchestration",
     "cloud-security": r"cloud.{0,25}(?:security|sicherheit|governance|compliance)|(?:security|governance).{0,25}cloud|devsecops|cnapp|cspm",
 }
@@ -52,9 +52,9 @@ SCHOOL_INTERNSHIP = re.compile(r"sch[üu]lerpraktik|schulpraktik|school internsh
 SENIOR = re.compile(r"\b(?:senior|sr\.?|lead|principal|staff|director|leiter(?:in)?|leitung|head|chief|vp|vice president|experienced|berufserfahrene|niveau senior)\b", re.I)
 NON_REGULAR = re.compile(r"freelance|selbstständig|\bcontractor\b|volunteer|ehrenamt|\btemporary\b|external|consultant on demand", re.I)
 EXPERIENCE = re.compile(r"(?:mindestens|minimum|at least|mehr als|over)?\s*([5-9]|[1-9]\d)\s*\+?\s*(?:jahre|years)(?:\s+(?:of\s+)?(?:experience|berufserfahrung))", re.I)
-CAREER = re.compile(r"karriere|career|stellenangebote|stellenmarkt|jobboard|jobsearch|job-search|open.positions|vacancies|recruiting|bewerbung|alle jobs|job openings|offene stellen|successfactors|myworkdayjobs|smartrecruiters|personio|greenhouse", re.I)
+CAREER = re.compile(r"karriere|career|stellenangebote|stellenb[öo]erse|stellenportal|stellenmarkt|jobboard|jobsearch|job-search|open.positions|vacancies|recruiting|bewerbung|alle jobs|job openings|offene stellen|successfactors|myworkdayjobs|smartrecruiters|personio|greenhouse", re.I)
 DETAIL = re.compile(r"/(?:job|position|vacancy|jobdetail|stellenangebot|stellenanzeige|job-details|jobdetailseite|vacatures|jobs?)/(?:[^/?#]+[-/][^?#]+|\d+)(?:[/?#]|$)|[?&](?:jobid|job-id|job_id|jobId|jobRequisitionId|positionId|reqId|vacancyId)=", re.I)
-ATS = ("myworkdayjobs.com", "personio.de", "personio.com", "smartrecruiters.com", "successfactors.eu", "successfactors.com", "greenhouse.io", "lever.co", "rexx-recruitment.com", "onlyfy.jobs", "softgarden.io", "teamtailor.com", "dvinci-hr.com", "recruitee.com", "b-ite.com", "bewerbermanagement.net")
+ATS = ("myworkdayjobs.com", "personio.de", "personio.com", "smartrecruiters.com", "successfactors.eu", "successfactors.com", "greenhouse.io", "lever.co", "rexx-recruitment.com", "onlyfy.jobs", "softgarden.io", "teamtailor.com", "dvinci-hr.com", "recruitee.com", "b-ite.com", "bewerbermanagement.net", "umantis.com", "mana-hr.de")
 SKIP = re.compile(r"\.(?:pdf|jpg|jpeg|png|svg|css|js|zip|mp4|woff2?)(?:$|\?)|/(?:login|privacy|datenschutz|impressum|share|signin)(?:/|$)", re.I)
 
 
@@ -126,7 +126,9 @@ def detail_page_url(url):
     path = urlsplit(url).path
     return bool(
         DETAIL.search(unquote(url))
-        or re.search(r"-[a-z]{2}-j\d+\.html$", path, re.I)
+        or re.search(r"-[a-z]{2}-j\d+\.html$|/(?:karriere/(?:jobcenter|detail)|vacancies|offer)/[^/]+", path, re.I)
+        or re.search(r"/karriere/job-[^/]+-\d+\.html$|/FolderDetail/[^/]+/\d+$", path, re.I)
+        or (host(url) == "jobs.siemens-energy.com" and re.search(r"(?:^|&)folderId=\d+(?:&|$)", urlsplit(url).query))
         or (host(url) == "jobs.smartrecruiters.com" and re.search(r"^/[^/]+/\d+-[^/]+", path))
     )
 
@@ -386,8 +388,13 @@ def employer_posting(page, html):
 def html_job_posting(page, doc, html):
     if not detail_page_url(page):
         return None
-    if not any(re.search(r"jetzt bewerben|online bewerben|apply now|bewerbung einreichen|^bewerben$", label.strip(), re.I)
-               for _, label in doc.links):
+    iso_job = host(page) == "www.iso-gruppe.com" and "/karriere/jobcenter/" in urlsplit(page).path
+    has_application = any(
+        re.search(r"jetzt bewerben|online.?bewerbung|online bewerben|apply now|apply here|bewerbung einreichen|^bewerben$",
+                  label.strip(), re.I) or (iso_job and re.search(r"/karriere/bewerbung/\d+", href))
+        for href, label in doc.links
+    )
+    if not has_application and not (iso_job and re.search(r"Kennziffer:\s*ISO-\d+", " ".join(doc.visible), re.I)):
         return None
     title = re.search(r"<h1\b[^>]*>(.*?)</h1>", html, re.I | re.S)
     if not title:
@@ -404,6 +411,11 @@ def html_job_posting(page, doc, html):
         contract = re.fullmatch(r"(?:beschäftigungsart|anstellungsart|arbeitszeit|employment type|contract type)(?:\s*:\s*|\s+|$)(.*)", field, re.I)
         if contract:
             employment.append(contract[1] or (fields[index + 1] if index + 1 < len(fields) else ""))
+    if not locations and host(page) == "www.ncp-e.com" and "/karriere/detail/" in urlsplit(page).path:
+        for field in fields:
+            match = re.search(r"\bunserem Standort (.+?)[.!]?$", field, re.I)
+            if match and city_of(match[1]):
+                locations.append(match[1])
     if not locations:
         return None
     content = re.search(r"<(?:main|article)\b[^>]*>(.*?)</(?:main|article)>", html, re.I | re.S)
